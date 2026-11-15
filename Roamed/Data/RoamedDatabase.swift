@@ -47,6 +47,17 @@ struct VisitedPlaceRow: Identifiable, Sendable {
     var id: String { countryCode + "/" + adminArea }
 }
 
+/// A day that has fixes in it, and so has something to replay.
+struct RecordedDay: Identifiable, Sendable {
+    /// Local date, ISO-8601 (`2026-09-01`) - the same keying `daily_stat` uses.
+    let date: String
+    let fixCount: Int
+    let firstFix: Int64
+    let lastFix: Int64
+
+    var id: String { date }
+}
+
 struct YearCount: Identifiable, Sendable {
     let year: String
     let count: Int
@@ -291,6 +302,57 @@ final class RoamedDatabase: @unchecked Sendable {
                     timestamp: row.int64(0), latitude: row.double(1), longitude: row.double(2),
                     altitude: row.optionalDouble(3), accuracy: row.optionalDouble(4),
                     speed: row.optionalDouble(5)
+                )
+            )
+        }
+        return rows
+    }
+
+    /// Every fix in a window, oldest first, which is the order a replay walks them in.
+    func trackPoints(from start: Int64, to end: Int64) throws -> [TrackPointRow] {
+        var rows: [TrackPointRow] = []
+        try db.query(
+            """
+            SELECT timestamp, latitude, longitude, altitude, accuracy, speed FROM track_point
+            WHERE timestamp >= ? AND timestamp < ? ORDER BY timestamp ASC
+            """,
+            [.integer(start), .integer(end)]
+        ) { row in
+            rows.append(
+                TrackPointRow(
+                    timestamp: row.int64(0), latitude: row.double(1), longitude: row.double(2),
+                    altitude: row.optionalDouble(3), accuracy: row.optionalDouble(4),
+                    speed: row.optionalDouble(5)
+                )
+            )
+        }
+        return rows
+    }
+
+    /**
+     The most recent days that have any fixes at all, newest first.
+
+     Grouped by local date rather than by a rolling window of hours, because a day means the one
+     you lived: an evening walk in California belongs to that evening and not to the next morning
+     in London. Days you did not go out simply are not here - there would be nothing to play.
+     */
+    func recordedDays(limit: Int) throws -> [RecordedDay] {
+        var rows: [RecordedDay] = []
+        try db.query(
+            """
+            SELECT strftime('%Y-%m-%d', timestamp / 1000, 'unixepoch', 'localtime') AS day,
+                   COUNT(*), MIN(timestamp), MAX(timestamp)
+            FROM track_point
+            GROUP BY day
+            ORDER BY day DESC
+            LIMIT ?
+            """,
+            [.int(limit)]
+        ) { row in
+            rows.append(
+                RecordedDay(
+                    date: row.text(0), fixCount: row.int(1),
+                    firstFix: row.int64(2), lastFix: row.int64(3)
                 )
             )
         }

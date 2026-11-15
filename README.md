@@ -36,6 +36,12 @@ build](#differences-from-the-android-build).
   the great circle between them — so a long-haul leg draws the arc it really flew, over Greenland
   rather than straight across the map. It counts towards every figure exactly as driven ground
   does; the blue tint and a separate flown-over total are there so you can still tell them apart.
+- **Watch a day back.** The last seven days you recorded anything are kept as replays: a dot
+  retracing the route with the clock running beside it, at a quarter speed up to four times. Save
+  one to your photo library as a video, rendered on the phone.
+- **Fill in what it missed, if you say so.** Where the tracker has a fix either side of a hole and
+  nothing in between, you can cross it yourself — a straight great circle for a flight, or the
+  real driving route from Apple Maps.
 - **Your data stays yours.** Export a full backup as JSON, the uncovered area as GeoJSON, or your
   trail as GPX. Import a backup to merge an old phone's map into this one — including an Android
   phone's.
@@ -206,6 +212,54 @@ python3 tools/build_region_mask.py --zoom 12 \
     --subdivisions ne_10m_admin_1_states_provinces.geojson \
     --out Core/Sources/RoamedCore/Resources/regions.bin
 ```
+
+## Replaying a day
+
+The **Days** tab lists the last seven days that have any fixes in them and plays any of them back.
+
+A day is mostly holes — parked, asleep, indoors — so the replay takes them out. The timeline is the
+legs of actual movement laid end to end, and a gap between them is a cut rather than a wait;
+otherwise you would watch a stationary dot for twenty-two hours. A whole day's movement takes
+thirty seconds at 1×, whatever it amounts to, and the speed buttons scale that. The caption under
+the controls says what that works out to against real time, usually several hundred ×.
+
+Where the replay breaks the line, it breaks it for exactly the reason the fog refuses to fill
+ground in: `isOneLeg` decides both. If the two ever disagreed, the animation would be drawing a
+route the map had left fogged.
+
+**Save this day to Photos** renders the replay as an H.264 video and adds it to the photo library.
+The map behind it is one `MKMapSnapshotter` image, every fix is projected onto it once, and the
+frames are drawn straight into the writer's pixel buffers — all on the phone, with nothing
+uploaded. The app asks for add-only photo access, which is the only thing it needs: it never reads
+the library.
+
+### Crossing a gap
+
+A gap worth offering to fill is one where you went somewhere and nobody watched. A phone on a desk
+emits almost nothing once the displacement filter has had its way, so most holes in a day are
+someone standing still — metres apart and hours long. Those are listed as nothing at all; only
+gaps of more than 250 m get the buttons.
+
+| | what it draws | how it is recorded |
+| --- | --- | --- |
+| **Straight line** | the great circle, the way a flight actually goes | flown — tinted blue, like any other flight |
+| **By road** | the driving route Apple Maps returns | travelled, like any other drive |
+
+This is the one place the app will uncover ground it did not watch, and it is worth being plain
+about why that is not a contradiction. The fog's whole position is that it will not *invent* a
+route between two fixes — a line it drew by itself would be a claim about a journey nobody
+recorded. Being told by the person who was actually there is a different thing. So nothing happens
+unless you press one of those two buttons, and the ground is then written exactly as a recorded
+journey's would be, dated to when the gap began.
+
+Road routing needs a connection and will not cross an ocean; a transatlantic gap comes back as a
+failure rather than a nonsense road, which is the right answer, because the straight line is what
+a flight is.
+
+One thing that will catch you out: all of this reads the raw fixes, and **Settings → Your data →
+Keep raw fixes for** governs how long those live. Set it to "don't store" and there is nothing to
+replay — the Days tab says so rather than sitting empty. The uncovered map is kept forever either
+way.
 
 ## Counties and cities
 

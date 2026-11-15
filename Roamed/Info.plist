@@ -56,6 +56,11 @@
 		<string>Without precise location the map fills in as a vague blur hundreds of metres wide, which is not a record of where you went.</string>
 	</dict>
 
+	<!-- Add-only, because saving a day's replay is the one thing this needs the library for. It
+	     never reads your photos, and the matching add-only authorisation is what it asks for. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>So Roamed can save a day's path animation to your photos. It only ever adds; it never reads your library.</string>
+
 	<!-- The location background mode is what lets tracking survive the screen going off. iOS shows
 	     a blue indicator the whole time it is in use, which is the honest side of that bargain. -->
 	<key>UIBackgroundModes</key>

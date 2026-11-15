@@ -47,6 +47,20 @@ final class FogStateStream: @unchecked Sendable {
     var publisher: AnyPublisher<FogState, Never> { subject.eraseToAnyPublisher() }
 }
 
+/**
+ How to fill a hole the tracker left in a day.
+
+ Both are the user asserting something the app did not see, which is why neither happens on its
+ own. The fog's whole position is that it will not invent a route between two fixes; being told
+ by the person who was there is different in kind from guessing.
+ */
+enum GapFill: Sendable {
+    /// A great circle, the way a flight actually goes. Recorded as flown, and tinted as such.
+    case straightLine
+    /// A road route worked out by the maps service. Recorded as travelled, like any drive.
+    case roads([TrackPointRecord])
+}
+
 enum RecordOutcome: Sendable {
     /// The fix was too vague to trust.
     case rejected(reason: String)
@@ -353,6 +367,93 @@ actor ExplorationRepository {
         return isOneLeg(moved, Double(end - start) / 1000.0)
     }
 
+    // MARK: - Replaying a day
+
+    /// The most recent days with anything recorded in them, newest first.
+    func recordedDays(limit: Int) -> [RecordedDay] {
+        (try? database.recordedDays(limit: limit)) ?? []
+    }
+
+    /// One day's fixes, cut into the legs and gaps a replay walks.
+    func dayPath(from start: Int64, to end: Int64) -> DayPath {
+        let rows = (try? database.trackPoints(from: start, to: end)) ?? []
+        return DayPath(
+            points: rows.map {
+                TrackPointRecord(
+                    timestamp: $0.timestamp, latitude: $0.latitude, longitude: $0.longitude,
+                    altitude: $0.altitude, accuracy: $0.accuracy, speed: $0.speed
+                )
+            }
+        )
+    }
+
+    /**
+     Uncovers the ground across a gap, because you say you crossed it.
+
+     The route is not invented here. A straight fill walks the great circle, which is what a
+     flight does; a road fill walks the line the maps service handed back. Either way the cells
+     are written exactly as a recorded journey's would be, dated to when the gap began, so the
+     figures and the map stay one thing.
+
+     The two are recorded differently on purpose. A straight line between two fixes is uncovered
+     ground that nobody travelled along, which is what the flown source already means and why it
+     is tinted; a road route is a claim that you drove it, so it counts as travelled.
+     */
+    @discardableResult
+    func fillGap(
+        from: TrackPointRecord,
+        to: TrackPointRecord,
+        with fill: GapFill,
+        settings: RoamedSettings
+    ) throws -> Int {
+        let radius = Double(settings.revealRadiusMeters)
+        var cells = Set<CellKeyValue>()
+        let source: CellSource
+
+        switch fill {
+        case .straightLine:
+            fog.cellsAlongFlight(
+                from.latitude, from.longitude, to.latitude, to.longitude,
+                radiusMeters: radius, into: &cells
+            )
+            source = .air
+        case .roads(let route):
+            guard route.count >= 2 else { return 0 }
+            for index in 1..<route.count {
+                fog.cellsAlongSegment(
+                    route[index - 1].latitude, route[index - 1].longitude,
+                    route[index].latitude, route[index].longitude,
+                    radiusMeters: radius,
+                    // The route is already a path, so the rule that refuses to bridge a long hop
+                    // between two unrelated fixes has nothing to protect here.
+                    maxGapMeters: ExplorationRepository.routeStepLimitMeters,
+                    into: &cells
+                )
+            }
+            source = .ground
+        }
+
+        let fresh = index.addAll(cells)
+        if source == .air {
+            airIndex.addAll(fresh)
+        } else {
+            promoteToGround(cells)
+        }
+        let stamp = from.timestamp
+        for chunk in fresh.chunked(into: ExplorationRepository.importChunk) {
+            try database.insertNewCells(
+                chunk.map {
+                    ExploredCellRow(
+                        x: CellKey.x($0), y: CellKey.y($0), firstSeen: stamp,
+                        lastSeen: to.timestamp, visits: 1, source: source.id
+                    )
+                }
+            )
+        }
+        publish(state.value.lastFix)
+        return fresh.count
+    }
+
     /// Drops raw fixes older than the retention window. The fog itself is never pruned.
     @discardableResult
     func pruneRawFixes(keepDays: Int) -> Int {
@@ -517,6 +618,9 @@ actor ExplorationRepository {
 
     /// Only a guard against a corrupt file; a declared path is otherwise trusted.
     private static let contiguousSanityLimitMeters = 500_000.0
+
+    /// Longest hop allowed between two points of a route somebody else worked out for us.
+    private static let routeStepLimitMeters = 200_000.0
     private static let millisPerDay: Int64 = 24 * 60 * 60 * 1_000
 }
 
