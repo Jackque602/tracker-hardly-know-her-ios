@@ -169,60 +169,19 @@ final class DayPlaybackViewModel: ObservableObject {
                 ? "That ground was already uncovered."
                 : "Uncovered \(added) new squares across the gap."
         } catch {
-            message = DayPlaybackViewModel.describe(error)
+            message = describeError(error)
         }
     }
 
-    /// Our own errors already read as sentences; everything else comes through Foundation.
-    private static func describe(_ error: Error) -> String {
-        if let movie = error as? MovieError { return movie.message }
-        return (error as NSError).localizedDescription
-    }
-
-    /**
-     The driving route between two points, from Apple's maps service.
-
-     It needs a connection and it will not route across an ocean, so a transatlantic gap comes
-     back as a failure rather than a nonsense road. That is the right answer: a flight is the
-     straight line, and the other button draws it.
-     */
+    /// The roads between the two ends of a gap, dated across the hours the gap covers.
     private func roadRoute(
         from: TrackPointRecord, to: TrackPointRecord
     ) async throws -> [TrackPointRecord] {
-        let request = MKDirections.Request()
-        request.source = MKMapItem(
-            placemark: MKPlacemark(
-                coordinate: CLLocationCoordinate2D(latitude: from.latitude, longitude: from.longitude)
-            )
+        let coordinates = try await PlaceLookup.drivingRoute(
+            from: CLLocationCoordinate2D(latitude: from.latitude, longitude: from.longitude),
+            to: CLLocationCoordinate2D(latitude: to.latitude, longitude: to.longitude)
         )
-        request.destination = MKMapItem(
-            placemark: MKPlacemark(
-                coordinate: CLLocationCoordinate2D(latitude: to.latitude, longitude: to.longitude)
-            )
-        )
-        request.transportType = .automobile
-        request.requestsAlternateRoutes = false
-
-        let response = try await MKDirections(request: request).calculate()
-        guard let route = response.routes.first else {
-            throw MovieError("No road route between those two points.")
-        }
-        let coordinates = route.polyline.coordinateList()
-        guard coordinates.count >= 2 else {
-            throw MovieError("The route came back empty.")
-        }
-        // Dated across the gap it fills, so the squares are stamped when they were really crossed.
-        let span = Double(to.timestamp - from.timestamp)
-        return coordinates.enumerated().map { index, coordinate in
-            let fraction = coordinates.count > 1
-                ? Double(index) / Double(coordinates.count - 1)
-                : 0
-            return TrackPointRecord(
-                timestamp: from.timestamp + Int64(span * fraction),
-                latitude: coordinate.latitude,
-                longitude: coordinate.longitude
-            )
-        }
+        return PlaceLookup.stamp(coordinates, from: from.timestamp, to: to.timestamp)
     }
 
     // MARK: - Keeping one
@@ -251,18 +210,8 @@ final class DayPlaybackViewModel: ObservableObject {
             try? FileManager.default.removeItem(at: url)
             message = "Saved \(recordedDay.date) to your photos."
         } catch {
-            message = DayPlaybackViewModel.describe(error)
+            message = describeError(error)
         }
     }
 }
 
-extension MKPolyline {
-    /// MapKit hands its points out only by copying them into a buffer you provide.
-    func coordinateList() -> [CLLocationCoordinate2D] {
-        var coordinates = [CLLocationCoordinate2D](
-            repeating: CLLocationCoordinate2D(), count: pointCount
-        )
-        getCoordinates(&coordinates, range: NSRange(location: 0, length: pointCount))
-        return coordinates
-    }
-}

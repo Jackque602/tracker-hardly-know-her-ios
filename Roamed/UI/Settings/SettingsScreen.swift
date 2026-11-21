@@ -10,9 +10,11 @@ struct SettingsScreen: View {
     @State private var confirmingErase = false
 
     private let appVersion: String
+    private let container: AppContainer
 
     init(container: AppContainer) {
         self.appVersion = container.appVersion
+        self.container = container
         _viewModel = StateObject(
             wrappedValue: SettingsViewModel(
                 exploration: container.exploration,
@@ -34,6 +36,7 @@ struct SettingsScreen: View {
                 recording
                 uncovering
                 map
+                journeys
                 data
 
                 Section {
@@ -190,6 +193,24 @@ struct SettingsScreen: View {
                     + "connection, and the lookup is the one thing here that leaves the phone.",
                 isOn: settings.resolvePlaces,
                 onChange: settingsStore.setResolvePlaces
+            )
+        }
+    }
+
+    private var journeys: some View {
+        Section {
+            NavigationLink {
+                ConnectPlacesView(container: container)
+            } label: {
+                Label("Connect two places", systemImage: "arrow.triangle.swap")
+            }
+        } header: {
+            Text("Add a journey")
+        } footer: {
+            Text(
+                "Uncover the ground between two addresses or coordinates, by road or in a "
+                    + "straight line, for a trip the app was not running for. The same thing is "
+                    + "offered on a day's replay for the gaps it already knows about."
             )
         }
     }

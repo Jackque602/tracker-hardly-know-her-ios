@@ -41,7 +41,8 @@ build](#differences-from-the-android-build).
   one to your photo library as a video, rendered on the phone.
 - **Fill in what it missed, if you say so.** Where the tracker has a fix either side of a hole and
   nothing in between, you can cross it yourself — a straight great circle for a flight, or the
-  real driving route from Apple Maps.
+  real driving route from Apple Maps. For a trip it never saw at all, **Settings → Add a journey**
+  takes two addresses or coordinates and does the same thing.
 - **Your data stays yours.** Export a full backup as JSON, the uncovered area as GeoJSON, or your
   trail as GPX. Import a backup to merge an old phone's map into this one — including an Android
   phone's.
@@ -255,6 +256,28 @@ journey's would be, dated to when the gap began.
 Road routing needs a connection and will not cross an ocean; a transatlantic gap comes back as a
 failure rather than a nonsense road, which is the right answer, because the straight line is what
 a flight is.
+
+### A journey it never saw at all
+
+A gap needs a fix either side of it, so a trip taken with the app shut has no gap to fill.
+**Settings → Add a journey → Connect two places** takes the two ends directly. Either box accepts
+an address or a place name, or a coordinate pair — `39.9626, -76.7277`, `39.9626 N, 76.7277 W` and
+`geo:39.9626,-76.7277` all read the same. Anything that is not a coordinate pair goes to the
+geocoder.
+
+Deciding which is which is stricter here than when reading somebody else's export, and has to be.
+The importers hunt for anything coordinate-shaped anywhere in a string, because a Timeline file
+buries coordinates in fields nobody can predict. Turn that on a typed address and `Apt 2, 3 Main
+Street` parses as two degrees north, three degrees east — the Gulf of Guinea — and the first you
+would know of it is a stripe uncovered off the coast of Ghana. So in this box the *whole* line has
+to be a coordinate pair or it is an address. That rule is `LocationQueryParser`, and it is tested.
+
+Both ends are resolved, and for a road journey the route is fetched, *before* you are asked to
+confirm: the dialog shows what the geocoder actually matched and how far it really is. A typo
+geocodes to somewhere perfectly real, so seeing the names come back is the only guard there is.
+
+These squares are dated to the moment you add them, because nobody knows when you went and the
+year a square was first seen is what the per-year figures are built from.
 
 One thing that will catch you out: all of this reads the raw fixes, and **Settings → Your data →
 Keep raw fixes for** governs how long those live. Set it to "don't store" and there is nothing to
