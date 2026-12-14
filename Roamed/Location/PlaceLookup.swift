@@ -103,6 +103,75 @@ enum PlaceLookup {
         return unique.isEmpty ? nil : unique.prefix(3).joined(separator: ", ")
     }
 
+    // MARK: - Naming somewhere you stopped
+
+    /// What a lookup made of a spot. Any of it may be nil; none of it is guaranteed.
+    struct PlaceName: Sendable {
+        var name: String?
+        var locality: String?
+        var adminArea: String?
+        var countryCode: String?
+    }
+
+    /// Points of interest further than this from the stay are somebody else's building.
+    private static let poiMatchRadiusMeters = 130.0
+
+    /**
+     Works out what to call a spot: the business standing on it if there is one, else the address.
+
+     Two services, because neither answers the question on its own. Reverse geocoding gives the
+     town, the state and usually a street, which is what you need to say *where* somewhere is -
+     but for a building it mostly returns the address rather than the name over the door. A
+     points-of-interest search gives the name over the door, and nothing else.
+
+     So the warehouse is found by the second and placed by the first, and what comes out reads as
+     "Amazon Fulfilment Centre" in "Middletown, DE".
+
+     Everything here is best effort. Both services are rate-limited and both need a connection; a
+     miss leaves the place named after its coordinates and nameable by hand, which was always the
+     backstop anyway - a lookup that disagrees with the person who was standing there is the one
+     that is wrong.
+     */
+    static func describePlace(latitude: Double, longitude: Double) async -> PlaceName {
+        let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        let location = CLLocation(latitude: latitude, longitude: longitude)
+        var found = PlaceName()
+
+        let request = MKLocalPointsOfInterestRequest(
+            center: coordinate, radius: poiMatchRadiusMeters
+        )
+        if let response = try? await MKLocalSearch(request: request).start() {
+            found.name = response.mapItems
+                .compactMap { item -> (name: String, away: Double)? in
+                    guard let name = item.name, let spot = item.placemark.location else {
+                        return nil
+                    }
+                    return (name, spot.distance(from: location))
+                }
+                .filter { $0.away <= poiMatchRadiusMeters }
+                .min { $0.away < $1.away }?
+                .name
+        }
+
+        guard let placemark = (try? await CLGeocoder().reverseGeocodeLocation(location))?.first
+        else { return found }
+
+        found.locality = placemark.locality ?? placemark.subAdministrativeArea
+        found.adminArea = placemark.administrativeArea
+        found.countryCode = placemark.isoCountryCode
+        if found.name == nil {
+            // No business here, so fall back through what the geocoder knows, narrowest first.
+            found.name = placemark.areasOfInterest?.first
+                ?? placemark.name
+                ?? [placemark.subThoroughfare, placemark.thoroughfare]
+                    .compactMap { $0 }
+                    .joined(separator: " ")
+                    .nilWhenEmpty
+                ?? placemark.locality
+        }
+        return found
+    }
+
     static func format(latitude: Double, longitude: Double) -> String {
         String(format: "%.5f, %.5f", latitude, longitude)
     }
@@ -173,5 +242,12 @@ extension MKPolyline {
         )
         getCoordinates(&coordinates, range: NSRange(location: 0, length: pointCount))
         return coordinates
+    }
+}
+
+extension String {
+    /// Treats a string that is only whitespace as the absence of one.
+    var nilWhenEmpty: String? {
+        trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self
     }
 }

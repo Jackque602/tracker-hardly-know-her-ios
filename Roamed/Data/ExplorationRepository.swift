@@ -454,6 +454,146 @@ actor ExplorationRepository {
         return fresh.count
     }
 
+    // MARK: - Places you stop
+
+    /**
+     Turns fixes into visits, picking up where the last scan left off.
+
+     Incremental on purpose. The visits outlive the fixes they were found in - raw fixes are
+     pruned on a schedule, and a year of "how often have I been there" should not go with them -
+     so each run reads only what is new and writes what it finds down for good.
+     */
+    @discardableResult
+    func scanForVisits() -> Int {
+        let stored = (try? database.metaValue(ExplorationRepository.visitWatermarkKey)) ?? nil
+        var from = stored.flatMap { Int64($0) } ?? 0
+        let detector = VisitDetector()
+        var added = 0
+
+        // In batches, because the first run after an update starts at zero and a year of fixes
+        // is far too much to hold at once.
+        for _ in 0..<ExplorationRepository.visitScanBatches {
+            guard let rows = try? database.trackPoints(
+                from: from, limit: ExplorationRepository.visitScanBatchSize
+            ), !rows.isEmpty else { break }
+
+            let scan = detector.scan(
+                rows.map {
+                    TrackPointRecord(
+                        timestamp: $0.timestamp, latitude: $0.latitude, longitude: $0.longitude
+                    )
+                }
+            )
+            for stay in scan.stays where record(stay) { added += 1 }
+
+            // A batch that ends inside an unfinished stay hands back where that stay began, so
+            // the next batch re-reads it. If that is the start of this batch, the stay fills the
+            // whole of it and there is nothing more to learn until more fixes exist - stop rather
+            // than read the same twenty thousand fixes round and round.
+            guard scan.resumeFrom > from else { break }
+            from = scan.resumeFrom
+            try? database.setMetaValue(ExplorationRepository.visitWatermarkKey, String(from))
+            if rows.count < ExplorationRepository.visitScanBatchSize { break }
+        }
+        return added
+    }
+
+    /**
+     Files one stay against a place, making the place if it is somewhere new.
+
+     Matching is by distance to a place's anchor, within a radius a little wider than the one that
+     found the stay: a warehouse car park is bigger than the stay that found it, and parking at
+     the other end of it should not invent a second warehouse next door.
+     */
+    private func record(_ stay: Stay) -> Bool {
+        do {
+            let placeId = try matchingPlace(stay) ?? database.insertPlace(
+                latitude: stay.latitude,
+                longitude: stay.longitude,
+                name: ExplorationRepository.provisionalName(stay),
+                at: stay.arrival
+            )
+            return try database.recordVisit(
+                placeId: placeId, arrival: stay.arrival, departure: stay.departure,
+                latitude: stay.latitude, longitude: stay.longitude
+            )
+        } catch {
+            RoamedLog.warn("could not record a visit", error)
+            return false
+        }
+    }
+
+    private func matchingPlace(_ stay: Stay) throws -> Int64? {
+        let radius = ExplorationRepository.placeMergeRadiusMeters
+        let latitudeSpan = radius / 111_320.0
+        // Longitude degrees shrink towards the poles, so the box has to widen to match.
+        let cosine = max(cos(TileMath.degToRad(stay.latitude)), 0.01)
+        let longitudeSpan = latitudeSpan / cosine
+
+        let nearby = try database.places(
+            between: stay.latitude - latitudeSpan, stay.latitude + latitudeSpan,
+            and: stay.longitude - longitudeSpan, stay.longitude + longitudeSpan
+        )
+        return nearby
+            .map { ($0.id, Geo.distanceMeters($0.latitude, $0.longitude, stay.latitude, stay.longitude)) }
+            .filter { $0.1 <= radius }
+            .min { $0.1 < $1.1 }?
+            .0
+    }
+
+    /// Until a lookup has run, a place is called where it is.
+    private static func provisionalName(_ stay: Stay) -> String {
+        String(format: "%.4f, %.4f", stay.latitude, stay.longitude)
+    }
+
+    func places(limit: Int = 500) -> [PlaceRow] {
+        (try? database.places(limit: limit)) ?? []
+    }
+
+    func place(id: Int64) -> PlaceRow? {
+        (try? database.place(id: id)) ?? nil
+    }
+
+    func visits(placeId: Int64, limit: Int = 200) -> [VisitRow] {
+        (try? database.visits(placeId: placeId, limit: limit)) ?? []
+    }
+
+    func placesNeedingNames(limit: Int) -> [PlaceRow] {
+        (try? database.placesNeedingNames(limit: limit)) ?? []
+    }
+
+    /// Records what a lookup found, unless somebody has already named the place by hand.
+    func nameFound(
+        placeId: Int64, name: String?, locality: String?, adminArea: String?, countryCode: String?
+    ) {
+        do {
+            if let name, !name.isEmpty {
+                try database.setPlaceDetails(
+                    id: placeId, name: name, locality: locality,
+                    adminArea: adminArea, countryCode: countryCode
+                )
+            } else {
+                // Nothing better to call it, but asking again every time would be rude to a
+                // service that rate-limits and pointless besides.
+                try database.markPlaceLookedUp(id: placeId)
+            }
+        } catch {
+            RoamedLog.warn("could not store a place name", error)
+        }
+    }
+
+    func rename(placeId: Int64, to name: String) {
+        do {
+            try database.renamePlace(id: placeId, to: name)
+        } catch {
+            RoamedLog.warn("could not rename a place", error)
+        }
+    }
+
+    func placeTotals() -> (places: Int, visits: Int) {
+        ((try? database.placeCount()) ?? 0, (try? database.visitCount()) ?? 0)
+    }
+
     /// Drops raw fixes older than the retention window. The fog itself is never pruned.
     @discardableResult
     func pruneRawFixes(keepDays: Int) -> Int {
@@ -621,6 +761,24 @@ actor ExplorationRepository {
 
     /// Longest hop allowed between two points of a route somebody else worked out for us.
     private static let routeStepLimitMeters = 200_000.0
+
+    /// Where the visit scan got to last time, as epoch milliseconds in the `meta` table.
+    private static let visitWatermarkKey = "visit_scan_from"
+
+    /// Fixes read at once. Enough to hold several days, small enough to hold at all.
+    private static let visitScanBatchSize = 20_000
+
+    /// A ceiling on one call's work; whatever is left waits for the next.
+    private static let visitScanBatches = 60
+
+    /**
+     How close a stay has to be to a known place to count as the same place.
+
+     Wider than the radius that found the stay, because a stay is a dot and a place is a site: a
+     warehouse lot, a campus, a block of flats with a car park. Too tight and one address becomes
+     four; too wide and the corner shop is swallowed by the supermarket.
+     */
+    private static let placeMergeRadiusMeters = 170.0
     private static let millisPerDay: Int64 = 24 * 60 * 60 * 1_000
 }
 

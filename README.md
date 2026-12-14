@@ -43,6 +43,9 @@ build](#differences-from-the-android-build).
   nothing in between, you can cross it yourself — a straight great circle for a flight, or the
   real driving route from Apple Maps. For a trip it never saw at all, **Settings → Add a journey**
   takes two addresses or coordinates and does the same thing.
+- **How many times you went back.** The Places tab counts the spots you actually stop at — five
+  minutes inside a hundred metres — and how many separate times you have turned up at each. Named
+  from Apple's points of interest where it can be, renameable by hand where it cannot.
 - **Your data stays yours.** Export a full backup as JSON, the uncovered area as GeoJSON, or your
   trail as GPX. Import a backup to merge an old phone's map into this one — including an Android
   phone's.
@@ -341,6 +344,62 @@ python3 tools/build_locality_mask.py cities --zoom 15 \
     --regions Core/Sources/RoamedCore/Resources/regions.bin \
     --out Core/Sources/RoamedCore/Resources/cities-us.bin
 ```
+
+## Places you keep going back to
+
+The map says where you have been. It cannot say that you went to the same warehouse eleven times,
+because a square uncovered in March looks exactly like a square uncovered in March and then again
+every Tuesday since. The **Places** tab is the other half of that: a ranked list of the spots you
+actually stop at, with how many separate times you have turned up and how long you have spent there
+in total.
+
+Nothing new is recorded for this. It is read back out of the raw fixes you already have, which
+means it works on imported trips and on the history you had before the feature existed — open the
+tab and the first scan walks your whole backlog.
+
+**What counts as a stop.** At least five minutes inside about a hundred metres. That excludes
+traffic lights and level crossings, and includes a twenty-minute pickup at a loading dock. A fix
+joins the stop if it is within the radius of the running centre of the fixes so far, so a stop
+drifts with you across a car park instead of being cut in two at the edge of a circle pinned to
+wherever you first stood still.
+
+**A visit ends when you are seen to leave, and only then.** This is the one decision in the whole
+feature worth arguing about, so: a silence in the recording is not a departure. A phone sitting on
+a bedside table emits almost nothing — the radio is asleep, nothing moved, and there is no reason
+to wake it. If a gap in the fixes ended a visit, every night at home would read as two visits, or
+five, depending on how restless the hardware felt. So it waits to see you somewhere else. The cost
+is the mirror of that: if you drive out and back during a recording blackout, the app never saw you
+leave and counts one visit instead of two. Undercounting what it did not witness is the honest
+direction for that error to point.
+
+One fix beyond the radius is tolerated if the next one is back inside it. A single wild fix half a
+mile away is noise, not a trip to the shops. Two in a row, and you left.
+
+A visit still in progress is held back rather than guessed at — proving a departure needs a later
+fix, so the last fix you have is always unjudgeable. The scan remembers where it got to and picks
+up from exactly there next time, and the unique index on `(place, arrival)` means re-reading the
+same stretch of fixes cannot double-count the visit that straddles the seam.
+
+**Places are wider than stops.** Two stops merge into one place within 170 m of each other, wider
+than the 120 m used to find the stop in the first place. A fulfilment centre with four dock doors
+and a staff car park is one place you visit, not four places you visit a quarter as often.
+
+**Names arrive late and can be overruled.** A new place is listed by its coordinates until the
+phone has a moment to ask Apple what is there: a points-of-interest search for the name of the
+business, and a reverse geocode for the town, state and country. The lookups are deliberately slow
+and throttled — twenty-five per visit to the tab, a beat between each — because Apple rate-limits
+both and a tracker that asked on every stop would be cut off by lunchtime. No connection means no
+name, and the coordinates stay. Rename anything yourself and that is final: a place you have named
+by hand is marked as such and no later lookup will overwrite it.
+
+**What it cannot tell you.** Which unit of a flat you visited, or which shop in a mall — a hundred
+metre radius on a GPS fix does not resolve that, and the points-of-interest search returns whatever
+business is nearest the centre of the stop. It is right about the Amazon warehouse in Middletown
+and right about the Delbrook apartments; it will not promise you apartment 4B.
+
+Visits outlive the fixes they were found in. **Settings → Your data → Keep raw fixes for** prunes
+the fixes, but a counted visit is its own record and stays. The exception is "don't store": with
+nothing kept there is nothing to scan, and the tab says so rather than sitting empty.
 
 ## Differences from the Android build
 

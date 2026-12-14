@@ -58,6 +58,46 @@ struct RecordedDay: Identifiable, Sendable {
     var id: String { date }
 }
 
+/// Somewhere you have stopped, with the running count of how often.
+struct PlaceRow: Identifiable, Sendable {
+    let id: Int64
+    let latitude: Double
+    let longitude: Double
+    let name: String
+    let locality: String?
+    let adminArea: String?
+    let countryCode: String?
+    /// 0 not looked up, 1 looked up, 2 named by hand and never to be overwritten.
+    let named: Int
+    let firstSeen: Int64
+    let lastSeen: Int64
+    let visits: Int
+    let totalSeconds: Double
+
+    var isUserNamed: Bool { named >= PlaceRow.namedByHand }
+    var needsLookup: Bool { named == 0 }
+
+    static let notLookedUp = 0
+    static let lookedUp = 1
+    static let namedByHand = 2
+
+    /// "Middletown, DE" - whatever of it is known, narrowest first.
+    var whereabouts: String? {
+        let parts = [locality, adminArea].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+}
+
+/// One arrival and the departure that ended it.
+struct VisitRow: Identifiable, Sendable {
+    let id: Int64
+    let placeId: Int64
+    let arrival: Int64
+    let departure: Int64
+
+    var seconds: Double { max(0, Double(departure - arrival) / 1000.0) }
+}
+
 struct YearCount: Identifiable, Sendable {
     let year: String
     let count: Int
@@ -76,7 +116,7 @@ struct YearCount: Identifiable, Sendable {
 final class RoamedDatabase: @unchecked Sendable {
 
     static let name = "roamed.sqlite"
-    private static let schemaVersion = 2
+    private static let schemaVersion = 3
 
     private let db: SQLiteDatabase
 
@@ -97,6 +137,54 @@ final class RoamedDatabase: @unchecked Sendable {
         )
         return directory.appendingPathComponent(name)
     }
+
+    /**
+     Places you stop, and the times you stopped there.
+
+     Separate from `visited_place`, which answers a different question: that one is a flat list of
+     countries and regions the geocoder has put you in, with no notion of arriving or leaving.
+     These two know about visits.
+
+     `named` is how far the naming has got: 0 nothing yet, 1 looked up, 2 named by hand. The last
+     of those is never overwritten, because a lookup that disagrees with the person who was
+     standing there is the one that is wrong.
+     */
+    private static let placeTables = """
+        CREATE TABLE IF NOT EXISTS place (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            latitude REAL NOT NULL,
+            longitude REAL NOT NULL,
+            name TEXT NOT NULL,
+            locality TEXT,
+            adminArea TEXT,
+            countryCode TEXT,
+            named INTEGER NOT NULL DEFAULT 0,
+            firstSeen INTEGER NOT NULL,
+            lastSeen INTEGER NOT NULL,
+            visits INTEGER NOT NULL DEFAULT 0,
+            totalSeconds REAL NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS index_place_visits ON place (visits);
+        CREATE INDEX IF NOT EXISTS index_place_named ON place (named);
+
+        CREATE TABLE IF NOT EXISTS visit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            placeId INTEGER NOT NULL,
+            arrival INTEGER NOT NULL,
+            departure INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS index_visit_place ON visit (placeId);
+        CREATE INDEX IF NOT EXISTS index_visit_arrival ON visit (arrival);
+        -- One arrival at one place is one visit, however many times a scan reconsiders it. The
+        -- watermark should already prevent a second look, but a lost watermark must not double
+        -- everybody's counts.
+        CREATE UNIQUE INDEX IF NOT EXISTS index_visit_once ON visit (placeId, arrival);
+
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT NOT NULL PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        """
 
     private func migrate() throws {
         let existing = db.userVersion
@@ -142,6 +230,7 @@ final class RoamedDatabase: @unchecked Sendable {
                 );
                 """
             )
+            try db.execute(RoamedDatabase.placeTables)
             try db.setUserVersion(RoamedDatabase.schemaVersion)
             return
         }
@@ -153,6 +242,12 @@ final class RoamedDatabase: @unchecked Sendable {
                 "CREATE INDEX IF NOT EXISTS index_explored_cell_source ON explored_cell (source)"
             )
             try db.setUserVersion(2)
+        }
+        if existing < 3 {
+            // Purely additive: the visit tables start empty and fill themselves from the fixes
+            // already on disk the first time the Places tab is opened.
+            try db.execute(RoamedDatabase.placeTables)
+            try db.setUserVersion(3)
         }
     }
 
@@ -329,6 +424,27 @@ final class RoamedDatabase: @unchecked Sendable {
         return rows
     }
 
+    /// The next `limit` fixes at or after a timestamp, oldest first.
+    func trackPoints(from start: Int64, limit: Int) throws -> [TrackPointRow] {
+        var rows: [TrackPointRow] = []
+        try db.query(
+            """
+            SELECT timestamp, latitude, longitude, altitude, accuracy, speed FROM track_point
+            WHERE timestamp >= ? ORDER BY timestamp ASC LIMIT ?
+            """,
+            [.integer(start), .int(limit)]
+        ) { row in
+            rows.append(
+                TrackPointRow(
+                    timestamp: row.int64(0), latitude: row.double(1), longitude: row.double(2),
+                    altitude: row.optionalDouble(3), accuracy: row.optionalDouble(4),
+                    speed: row.optionalDouble(5)
+                )
+            )
+        }
+        return rows
+    }
+
     /**
      The most recent days that have any fixes at all, newest first.
 
@@ -468,6 +584,209 @@ final class RoamedDatabase: @unchecked Sendable {
         try db.scalar("SELECT COUNT(DISTINCT countryCode) FROM visited_place")?.intValue ?? 0
     }
 
+    // MARK: - Places and visits
+
+    private func readPlace(_ row: SQLiteDatabase.Row) -> PlaceRow {
+        PlaceRow(
+            id: row.int64(0), latitude: row.double(1), longitude: row.double(2),
+            name: row.text(3), locality: row.optionalText(4), adminArea: row.optionalText(5),
+            countryCode: row.optionalText(6), named: row.int(7), firstSeen: row.int64(8),
+            lastSeen: row.int64(9), visits: row.int(10), totalSeconds: row.double(11)
+        )
+    }
+
+    private static let placeColumns =
+        "id, latitude, longitude, name, locality, adminArea, countryCode, named, "
+        + "firstSeen, lastSeen, visits, totalSeconds"
+
+    /**
+     Places whose anchor falls in a latitude/longitude box.
+
+     The box is the cheap half of the question; the caller measures real distance to the handful
+     that come back. Doing it the other way round would mean a great-circle calculation for every
+     place ever visited, every time somebody stops moving.
+     */
+    func places(
+        between minLatitude: Double, _ maxLatitude: Double,
+        and minLongitude: Double, _ maxLongitude: Double
+    ) throws -> [PlaceRow] {
+        var rows: [PlaceRow] = []
+        try db.query(
+            """
+            SELECT \(RoamedDatabase.placeColumns) FROM place
+            WHERE latitude BETWEEN ? AND ? AND longitude BETWEEN ? AND ?
+            """,
+            [.real(minLatitude), .real(maxLatitude), .real(minLongitude), .real(maxLongitude)]
+        ) { rows.append(self.readPlace($0)) }
+        return rows
+    }
+
+    /// Most visited first, which is the order the list is useful in.
+    func places(limit: Int) throws -> [PlaceRow] {
+        var rows: [PlaceRow] = []
+        try db.query(
+            """
+            SELECT \(RoamedDatabase.placeColumns) FROM place
+            ORDER BY visits DESC, totalSeconds DESC LIMIT ?
+            """,
+            [.int(limit)]
+        ) { rows.append(self.readPlace($0)) }
+        return rows
+    }
+
+    func place(id: Int64) throws -> PlaceRow? {
+        var found: PlaceRow?
+        try db.query(
+            "SELECT \(RoamedDatabase.placeColumns) FROM place WHERE id = ?",
+            [.integer(id)]
+        ) { if found == nil { found = self.readPlace($0) } }
+        return found
+    }
+
+    /// Places still waiting on a name, oldest first so the backlog drains in order.
+    func placesNeedingNames(limit: Int) throws -> [PlaceRow] {
+        var rows: [PlaceRow] = []
+        try db.query(
+            """
+            SELECT \(RoamedDatabase.placeColumns) FROM place
+            WHERE named = ? ORDER BY visits DESC, firstSeen ASC LIMIT ?
+            """,
+            [.int(PlaceRow.notLookedUp), .int(limit)]
+        ) { rows.append(self.readPlace($0)) }
+        return rows
+    }
+
+    @discardableResult
+    func insertPlace(
+        latitude: Double, longitude: Double, name: String, at timestamp: Int64
+    ) throws -> Int64 {
+        try db.run(
+            """
+            INSERT INTO place (latitude, longitude, name, named, firstSeen, lastSeen, visits,
+                               totalSeconds)
+            VALUES (?, ?, ?, ?, ?, ?, 0, 0)
+            """,
+            [
+                .real(latitude), .real(longitude), .text(name),
+                .int(PlaceRow.notLookedUp), .integer(timestamp), .integer(timestamp),
+            ]
+        )
+        return db.lastInsertRowId
+    }
+
+    /**
+     Files one visit against a place and moves the place's running totals on.
+
+     The anchor drifts towards the middle of everywhere you have actually stood, which matters for
+     somewhere big: park at the far end of a warehouse lot and the next visit should still land on
+     the same place rather than inventing a neighbour.
+     */
+    @discardableResult
+    func recordVisit(
+        placeId: Int64, arrival: Int64, departure: Int64, latitude: Double, longitude: Double
+    ) throws -> Bool {
+        return try db.transaction {
+            let inserted = try db.run(
+                "INSERT OR IGNORE INTO visit (placeId, arrival, departure) VALUES (?, ?, ?)",
+                [.integer(placeId), .integer(arrival), .integer(departure)]
+            )
+            guard inserted > 0 else { return false }
+            try db.run(
+                """
+                UPDATE place SET
+                    visits = visits + 1,
+                    totalSeconds = totalSeconds + ?,
+                    lastSeen = MAX(lastSeen, ?),
+                    firstSeen = MIN(firstSeen, ?),
+                    latitude = (latitude * visits + ?) / (visits + 1),
+                    longitude = (longitude * visits + ?) / (visits + 1)
+                WHERE id = ?
+                """,
+                [
+                    .real(max(0, Double(departure - arrival) / 1000.0)),
+                    .integer(departure), .integer(arrival),
+                    .real(latitude), .real(longitude), .integer(placeId),
+                ]
+            )
+            return true
+        }
+    }
+
+    func visits(placeId: Int64, limit: Int) throws -> [VisitRow] {
+        var rows: [VisitRow] = []
+        try db.query(
+            """
+            SELECT id, placeId, arrival, departure FROM visit
+            WHERE placeId = ? ORDER BY arrival DESC LIMIT ?
+            """,
+            [.integer(placeId), .int(limit)]
+        ) { row in
+            rows.append(
+                VisitRow(
+                    id: row.int64(0), placeId: row.int64(1),
+                    arrival: row.int64(2), departure: row.int64(3)
+                )
+            )
+        }
+        return rows
+    }
+
+    /// What a lookup found. Refuses to touch a place somebody has named by hand.
+    func setPlaceDetails(
+        id: Int64, name: String, locality: String?, adminArea: String?, countryCode: String?
+    ) throws {
+        try db.run(
+            """
+            UPDATE place SET name = ?, locality = ?, adminArea = ?, countryCode = ?, named = ?
+            WHERE id = ? AND named < ?
+            """,
+            [
+                .text(name),
+                locality.map { SQLiteValue.text($0) } ?? .null,
+                adminArea.map { SQLiteValue.text($0) } ?? .null,
+                countryCode.map { SQLiteValue.text($0) } ?? .null,
+                .int(PlaceRow.lookedUp), .integer(id), .int(PlaceRow.namedByHand),
+            ]
+        )
+    }
+
+    /// Marks a place as looked up without a better name, so the backlog does not retry forever.
+    func markPlaceLookedUp(id: Int64) throws {
+        try db.run(
+            "UPDATE place SET named = ? WHERE id = ? AND named < ?",
+            [.int(PlaceRow.lookedUp), .integer(id), .int(PlaceRow.lookedUp)]
+        )
+    }
+
+    func renamePlace(id: Int64, to name: String) throws {
+        try db.run(
+            "UPDATE place SET name = ?, named = ? WHERE id = ?",
+            [.text(name), .int(PlaceRow.namedByHand), .integer(id)]
+        )
+    }
+
+    func placeCount() throws -> Int {
+        try db.scalar("SELECT COUNT(*) FROM place")?.intValue ?? 0
+    }
+
+    func visitCount() throws -> Int {
+        try db.scalar("SELECT COUNT(*) FROM visit")?.intValue ?? 0
+    }
+
+    // MARK: - Odds and ends the app needs to remember
+
+    func metaValue(_ key: String) throws -> String? {
+        try db.scalar("SELECT value FROM meta WHERE key = ?", [.text(key)])?.textValue
+    }
+
+    func setMetaValue(_ key: String, _ value: String) throws {
+        try db.run(
+            "INSERT INTO meta (key, value) VALUES (?, ?) "
+                + "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [.text(key), .text(value)]
+        )
+    }
+
     // MARK: - Wholesale
 
     func deleteEverything() throws {
@@ -476,6 +795,9 @@ final class RoamedDatabase: @unchecked Sendable {
             try db.execute("DELETE FROM track_point")
             try db.execute("DELETE FROM daily_stat")
             try db.execute("DELETE FROM visited_place")
+            try db.execute("DELETE FROM visit")
+            try db.execute("DELETE FROM place")
+            try db.execute("DELETE FROM meta")
         }
     }
 }

@@ -147,6 +147,48 @@ enum DayFormat {
         return time.string(from: Date(timeIntervalSince1970: Double(epochMillis) / 1000.0))
     }
 
+    private static let relativeTime: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
+    private static let dayAndTime: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    /// "2 wk ago", for the last time somewhere was visited.
+    static func relative(_ epochMillis: Int64) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return relativeTime.localizedString(
+            for: Date(timeIntervalSince1970: Double(epochMillis) / 1000.0), relativeTo: Date()
+        )
+    }
+
+    static func dateAndTime(_ epochMillis: Int64) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return dayAndTime.string(from: Date(timeIntervalSince1970: Double(epochMillis) / 1000.0))
+    }
+
+    /// A long total as "3 d 4 h", which is how time at a place adds up.
+    static func spell(_ seconds: Double) -> String {
+        let whole = Int(seconds.rounded())
+        if whole < 60 { return "\(whole) s" }
+        let minutes = whole / 60
+        if minutes < 60 { return "\(minutes) min" }
+        let hours = minutes / 60
+        if hours < 24 {
+            return minutes % 60 == 0 ? "\(hours) h" : "\(hours) h \(minutes % 60) min"
+        }
+        let days = hours / 24
+        return hours % 24 == 0 ? "\(days) d" : "\(days) d \(hours % 24) h"
+    }
+
     /// A duration as "1 h 24 m", for a gap's length.
     static func duration(_ seconds: Double) -> String {
         let whole = Int(seconds.rounded())

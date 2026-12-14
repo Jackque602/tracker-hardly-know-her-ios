@@ -97,6 +97,9 @@ final class SQLiteDatabase {
         }
     }
 
+    /// The row id the last insert produced, for a table that hands them out.
+    var lastInsertRowId: Int64 { sqlite3_last_insert_rowid(handle) }
+
     var userVersion: Int {
         guard let value = try? scalar("PRAGMA user_version") else { return 0 }
         return value.intValue ?? 0

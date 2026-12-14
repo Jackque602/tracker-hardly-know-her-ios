@@ -13,6 +13,9 @@ struct RootView: View {
             DaysScreen(container: container)
                 .tabItem { Label("Days", systemImage: "play.circle") }
 
+            PlacesScreen(container: container)
+                .tabItem { Label("Places", systemImage: "mappin.and.ellipse") }
+
             StatsScreen(container: container)
                 .tabItem { Label("Stats", systemImage: "chart.bar") }
 
