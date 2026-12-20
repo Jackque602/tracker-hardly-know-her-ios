@@ -5,6 +5,7 @@ import RoamedCore
 final class PlacesViewModel: ObservableObject {
 
     @Published private(set) var places: [PlaceRow] = []
+    @Published private(set) var towns: [Town] = []
     @Published private(set) var loading = true
     @Published private(set) var working = false
     @Published private(set) var totals: (places: Int, visits: Int) = (0, 0)
@@ -38,6 +39,7 @@ final class PlacesViewModel: ObservableObject {
 
     private func reload() async {
         places = await exploration.places()
+        towns = await exploration.towns()
         totals = await exploration.placeTotals()
     }
 
@@ -71,6 +73,14 @@ final class PlacesViewModel: ObservableObject {
     }
 }
 
+/// Which tier the Places tab is showing. Places is the default: it is the finer-grained answer.
+private enum PlaceTier: String, CaseIterable, Identifiable {
+    case places = "Places"
+    case towns = "Towns"
+
+    var id: String { rawValue }
+}
+
 /**
  Everywhere you have stopped, ranked by how often.
 
@@ -82,6 +92,7 @@ struct PlacesScreen: View {
 
     @EnvironmentObject private var settingsStore: SettingsStore
     @StateObject private var viewModel: PlacesViewModel
+    @State private var tier: PlaceTier = .places
 
     private let container: AppContainer
 
@@ -100,7 +111,18 @@ struct PlacesScreen: View {
                 } else if viewModel.places.isEmpty {
                     empty
                 } else {
-                    list
+                    VStack(spacing: 0) {
+                        Picker("Tier", selection: $tier) {
+                            ForEach(PlaceTier.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        switch tier {
+                        case .places: list
+                        case .towns: townList
+                        }
+                    }
                 }
             }
             .navigationTitle("Places")
@@ -140,6 +162,46 @@ struct PlacesScreen: View {
         .refreshable { await viewModel.refresh() }
     }
 
+    private var townList: some View {
+        List {
+            if viewModel.towns.isEmpty {
+                Section {
+                    Text(
+                        "No town is known for anywhere you have stopped yet. Names and towns are "
+                            + "looked up from Apple Maps a few at a time, so give it a moment — or "
+                            + "a connection, if it has not had one."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(viewModel.towns) { town in
+                        NavigationLink {
+                            TownDetailView(town: town, container: container)
+                        } label: {
+                            TownRowView(town: town)
+                        }
+                    }
+                } header: {
+                    Text(
+                        "\(viewModel.towns.reduce(0) { $0 + $1.trips }) visits to "
+                            + "\(viewModel.towns.count) towns"
+                    )
+                } footer: {
+                    Text(
+                        "Counted from the places you stopped, not from the map — driving through "
+                            + "somewhere is not going there. Running three errands around one town "
+                            + "in an afternoon is one visit to the town and three to places in it; "
+                            + "a gap of more than six hours starts a new one."
+                    )
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .refreshable { await viewModel.refresh() }
+    }
+
     private var empty: some View {
         ContentUnavailableView {
             Label("Nowhere yet", systemImage: "mappin.slash")
@@ -155,6 +217,65 @@ struct PlacesScreen: View {
                 )
             }
         }
+    }
+}
+
+private struct TownRowView: View {
+    let town: Town
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(town.label).lineLimit(1)
+            Text(
+                "\(town.trips) \(town.trips == 1 ? "visit" : "visits")"
+                    + " · \(town.stops) \(town.stops == 1 ? "stop" : "stops")"
+                    + " · \(DayFormat.spell(town.seconds)) in all"
+                    + " · last \(DayFormat.relative(town.lastSeen))"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// The places inside one town, which is the question a town row raises.
+@MainActor
+private struct TownDetailView: View {
+
+    let town: Town
+    let container: AppContainer
+
+    @State private var places: [PlaceRow] = []
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent("Visits") { Text("\(town.trips)").monospacedDigit() }
+                LabeledContent("Stops made") { Text("\(town.stops)").monospacedDigit() }
+                LabeledContent("Time there") {
+                    Text(DayFormat.spell(town.seconds)).monospacedDigit()
+                }
+                LabeledContent("First") { Text(DayFormat.dateAndTime(town.firstSeen)) }
+                LabeledContent("Most recent") { Text(DayFormat.dateAndTime(town.lastSeen)) }
+            }
+            if !places.isEmpty {
+                Section("Where you stopped") {
+                    ForEach(places) { place in
+                        NavigationLink {
+                            PlaceDetailView(place: place, container: container)
+                        } label: {
+                            PlaceRowView(place: place)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(town.label)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { places = await container.exploration.places(in: town.key) }
     }
 }
 

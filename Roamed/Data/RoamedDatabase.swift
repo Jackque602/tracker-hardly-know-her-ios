@@ -784,6 +784,56 @@ final class RoamedDatabase: @unchecked Sendable {
         return rows
     }
 
+    /**
+     Every visit there has ever been, reduced to the town it was in and when.
+
+     Joined and read whole rather than grouped in SQL, because what makes a town's figure right is
+     the *order* the visits came in - three stops around one town in an afternoon is one visit to
+     the town - and that is not something `GROUP BY` can see. ``TownRollup`` does the counting.
+     */
+    func townStays() throws -> [TownStay] {
+        var rows: [TownStay] = []
+        try db.query(
+            """
+            SELECT v.arrival, v.departure, p.locality, p.adminArea, p.countryCode
+            FROM visit v JOIN place p ON p.id = v.placeId
+            ORDER BY v.arrival
+            """
+        ) { row in
+            let locality = row.optionalText(2)
+            rows.append(
+                TownStay(
+                    town: locality.map {
+                        TownKey(
+                            locality: $0, adminArea: row.optionalText(3),
+                            countryCode: row.optionalText(4)
+                        )
+                    },
+                    arrival: row.int64(0),
+                    departure: row.int64(1)
+                )
+            )
+        }
+        return rows
+    }
+
+    /// The places inside one town, most-visited first - what sits under a town when it is opened.
+    func places(in town: TownKey) throws -> [PlaceRow] {
+        var rows: [PlaceRow] = []
+        try db.query(
+            """
+            SELECT \(RoamedDatabase.placeColumns) FROM place
+            WHERE locality = ? AND IFNULL(adminArea, '') = ? AND IFNULL(countryCode, '') = ?
+            ORDER BY visits DESC, totalSeconds DESC
+            """,
+            [
+                .text(town.locality), .text(town.adminArea ?? ""),
+                .text(town.countryCode ?? ""),
+            ]
+        ) { rows.append(self.readPlace($0)) }
+        return rows
+    }
+
     /// What a lookup found. Refuses to touch a place somebody has named by hand.
     func setPlaceDetails(
         id: Int64, name: String, locality: String?, adminArea: String?, countryCode: String?

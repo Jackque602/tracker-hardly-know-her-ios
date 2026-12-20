@@ -44,7 +44,7 @@ build](#differences-from-the-android-build).
   real driving route from Apple Maps. For a trip it never saw at all, **Settings → Add a journey**
   takes two addresses or coordinates and does the same thing.
 - **How many times you went back.** The Places tab counts the spots you actually stop at and how
-  many separate times you have turned up at each. Stopping is judged on the shape of the fixes and
+  many separate times you have turned up at each, with the same figures rolled up by town. Stopping is judged on the shape of the fixes and
   not on dwell time alone, so a queue of traffic, a level crossing and a slow crawl past a shopfront
   do not become places you went. Named from Apple's points of interest where it can be, renameable
   by hand where it cannot.
@@ -430,6 +430,39 @@ and right about the Delbrook apartments; it will not promise you apartment 4B.
 Visits outlive the fixes they were found in. **Settings → Your data → Keep raw fixes for** prunes
 the fixes, but a counted visit is its own record and stays. The exception is "don't store": with
 nothing kept there is nothing to scan, and the tab says so rather than sitting empty.
+
+### Towns, rolled up from the stops
+
+The same tab has a **Towns** tier: Middletown, DE rather than the warehouse in it. It is built
+entirely out of the stops and never out of the map, and that is the whole point. The fog knows every
+town the road went through, and going through a town is not going to it — counting uncovered ground
+would credit you with every village on the way to the airport.
+
+**A visit to a town is not the same number as the stops you made in it, and both are worth having.**
+Running three errands around one town in an afternoon is one visit to the town and three visits to
+places in it. A town that counted stops would say somebody who does all their shopping in one place
+goes there far less often than somebody who spreads it over three, which is exactly backwards.
+
+So a visit to a town is a *run* of stops in it, and two things end a run. The first is being seen
+somewhere else, which is the same rule the places themselves use. The second is a gap of more than
+six hours — and this is the one place in the app where silence does count as leaving. It has to.
+``VisitDetector`` refuses to read a gap in the recording as a departure, for good reasons set out
+above, but a town where you only ever make one kind of stop would then collapse into a single
+unending visit: eleven mornings at the same warehouse reading as one visit to Middletown. Six hours
+puts the warehouse at nine and the restaurant up the road at seven on the same evening out, and the
+same two stops a day apart on two different ones.
+
+Somewhere with no town known for it — a place Apple has not answered for yet, a lay-by that has no
+town — is stepped over rather than counted as somewhere else. It says nothing either way about
+whether you left, so the run carries straight on past it. It is not counted as a town of its own
+either, which is why the Towns tier can be emptier than the Places one, and much emptier until the
+name lookups have caught up.
+
+Two towns of the same name in different states are two towns. There is a Middletown in Delaware and
+a Middletown in New York, and they are not the same place; the town is keyed on its name, its state
+and its country together.
+
+Open a town to see which places in it you stopped at, ranked the same way.
 
 ## How much of today was new
 

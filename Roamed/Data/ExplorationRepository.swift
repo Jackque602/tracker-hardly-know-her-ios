@@ -567,6 +567,22 @@ actor ExplorationRepository {
         (try? database.visits(placeId: placeId, limit: limit)) ?? []
     }
 
+    /**
+     The towns you have been to, most-visited first.
+
+     Rolled up from the stops and never from the fog. The map knows every town the road went
+     through, and going through a town is not going to it - counting uncovered ground would credit
+     you with every village on the way to the airport.
+     */
+    func towns() -> [Town] {
+        TownRollup.of((try? database.townStays()) ?? [])
+    }
+
+    /// The places inside one town, most-visited first.
+    func places(in town: TownKey) -> [PlaceRow] {
+        (try? database.places(in: town)) ?? []
+    }
+
     func placesNeedingNames(limit: Int) -> [PlaceRow] {
         (try? database.placesNeedingNames(limit: limit)) ?? []
     }
