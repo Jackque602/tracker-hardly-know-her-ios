@@ -16,6 +16,7 @@ struct DaysScreen: View {
 
     @EnvironmentObject private var settingsStore: SettingsStore
     @State private var days: [RecordedDay] = []
+    @State private var discovery: [String: DayDiscovery] = [:]
     @State private var loading = true
 
     private let container: AppContainer
@@ -48,13 +49,15 @@ struct DaysScreen: View {
                     NavigationLink {
                         DayPlaybackView(recordedDay: day, container: container)
                     } label: {
-                        DayRow(day: day)
+                        DayRow(day: day, discovery: discovery[day.date])
                     }
                 }
             } footer: {
                 Text(
                     "The last \(DaysScreen.dayCount) days you recorded anything. Open one to watch "
-                        + "it play back, fill in any gaps, or save it to your photos."
+                        + "it play back, fill in any gaps, or save it to your photos. The figure "
+                        + "beside a day is how many grid squares it uncovered that nothing had "
+                        + "reached before."
                 )
             }
         }
@@ -80,17 +83,29 @@ struct DaysScreen: View {
 
     private func reload() async {
         days = await container.exploration.recordedDays(limit: DaysScreen.dayCount)
+        discovery = await container.exploration.newGroundByDay()
         loading = false
     }
 }
 
 private struct DayRow: View {
     let day: RecordedDay
+    /// Nil on a day that uncovered nothing new, which is most days on a familiar route.
+    let discovery: DayDiscovery?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(DayFormat.heading(day.date))
-                .font(.body)
+            HStack(spacing: 8) {
+                Text(DayFormat.heading(day.date))
+                    .font(.body)
+                if let discovery, discovery.newCells > 0 {
+                    Text("+\(discovery.newCells)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(RoamedTheme.accent)
+                        .accessibilityLabel("\(discovery.newCells) new squares")
+                }
+            }
             Text(
                 "\(DayFormat.clock(day.firstFix)) – \(DayFormat.clock(day.lastFix))"
                     + " · \(day.fixCount) fixes"
@@ -139,6 +154,25 @@ enum DayFormat {
         lock.lock()
         defer { lock.unlock() }
         return weekday.string(from: parsed)
+    }
+
+    private static let shortDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.setLocalizedDateFormatFromTemplate("dMMM")
+        return formatter
+    }()
+
+    /// "Today", "Yesterday", or a bare "4 Sep" - short enough for a column beside a bar.
+    static func shortDay(_ isoDate: String) -> String {
+        lock.lock()
+        let parsed = isoDay.date(from: isoDate)
+        lock.unlock()
+        guard let parsed else { return isoDate }
+        if Calendar.current.isDateInToday(parsed) { return "Today" }
+        if Calendar.current.isDateInYesterday(parsed) { return "Yest." }
+        lock.lock()
+        defer { lock.unlock() }
+        return shortDate.string(from: parsed)
     }
 
     static func clock(_ epochMillis: Int64) -> String {

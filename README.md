@@ -43,9 +43,14 @@ build](#differences-from-the-android-build).
   nothing in between, you can cross it yourself — a straight great circle for a flight, or the
   real driving route from Apple Maps. For a trip it never saw at all, **Settings → Add a journey**
   takes two addresses or coordinates and does the same thing.
-- **How many times you went back.** The Places tab counts the spots you actually stop at — five
-  minutes inside a hundred metres — and how many separate times you have turned up at each. Named
-  from Apple's points of interest where it can be, renameable by hand where it cannot.
+- **How many times you went back.** The Places tab counts the spots you actually stop at and how
+  many separate times you have turned up at each. Stopping is judged on the shape of the fixes and
+  not on dwell time alone, so a queue of traffic, a level crossing and a slow crawl past a shopfront
+  do not become places you went. Named from Apple's points of interest where it can be, renameable
+  by hand where it cannot.
+- **How much of today was new.** New squares uncovered today, the ground that adds up to, and the
+  same figure for each of the last thirty days — because the lifetime percentage barely moves and
+  the day's number is the one you actually want on the way home.
 - **Your data stays yours.** Export a full backup as JSON, the uncovered area as GeoJSON, or your
   trail as GPX. Import a backup to merge an old phone's map into this one — including an Android
   phone's.
@@ -363,6 +368,31 @@ joins the stop if it is within the radius of the running centre of the fixes so 
 drifts with you across a car park instead of being cut in two at the edge of a circle pinned to
 wherever you first stood still.
 
+**Stopping somewhere and driving past it are not the same thing, and dwell time alone cannot tell
+them apart.** Five minutes inside a hundred metres is also what a queue of traffic looks like. Worse,
+because the centre of a stop moves with its own fixes, a slow enough crawl would be followed down
+the road for as long as it lasted: seventeen minutes of stop-start traffic reads as one arrival,
+centred a hundred metres up the carriageway, and gets filed under whichever business happened to be
+nearest. So a run of fixes has to clear three more bars before it is called a place you went:
+
+| | What it asks | What it catches |
+| --- | --- | --- |
+| Drift | No fix further than 240 m from the one that started the stop | A crawl being followed indefinitely by a centre that keeps moving with it |
+| Straightness | Either it ended within 60 m of where it began, or it covered at least twice as much ground as the gap between its two ends | Traffic, a level crossing, a ferry queue, a slow walk along a seafront — all of which end up down the road from where they started, having gone there directly |
+| Speed | Not every fix reporting a vehicle's speed, where enough of them reported one at all | Circling a car park looking for a space, which ends where it began and so passes the straightness test |
+
+The straightness test is the one that does the work, and the reason it is a ratio rather than a
+distance is the case it has to let through: somebody pottering around a shop for twenty minutes
+covers far more ground than a queue of traffic does. What separates them is not how far they walked
+but whether they ended up where they came in. The speed test is only ever asked when CoreLocation
+volunteered a speed, which it declines to do for a phone sitting still and which an imported GPX
+never carries at all — so most of the time it goes unasked, and a stop is judged on its shape alone.
+
+One side effect worth knowing: the crawl immediately *before* you park is part of arriving, so it
+gets taken into the stop, and that drags the stop's reported centre back down the road by a few tens
+of metres. It stays well inside the merge radius below, so it is the same place either way, and
+every subsequent visit pulls the centre closer to the truth.
+
 **A visit ends when you are seen to leave, and only then.** This is the one decision in the whole
 feature worth arguing about, so: a silence in the recording is not a departure. A phone sitting on
 a bedside table emits almost nothing — the radio is asleep, nothing moved, and there is no reason
@@ -400,6 +430,31 @@ and right about the Delbrook apartments; it will not promise you apartment 4B.
 Visits outlive the fixes they were found in. **Settings → Your data → Keep raw fixes for** prunes
 the fixes, but a counted visit is its own record and stays. The exception is "don't store": with
 nothing kept there is nothing to scan, and the tab says so rather than sitting empty.
+
+## How much of today was new
+
+The lifetime total barely moves. 0.41% of Earth's land is 0.41% tomorrow as well, which is no
+answer at all to the only question worth asking on the way home: was the long way round worth
+taking? So the top of the **Stats** tab says how many grid squares today has uncovered that nothing
+had ever reached before, with the ground that adds up to and the distance behind it, and under the
+regional breakdowns there is the same figure for each of the last thirty days. The **Days** tab
+carries it too, beside each day you can replay.
+
+It shows a zero rather than disappearing on a day spent on familiar roads. Zero is the honest
+answer there, and a missing row reads as a bug.
+
+**It is counted from when each square was first uncovered, not from a running tally kept as the day
+went along.** The database has both — there is a per-day counter that live tracking increments — and
+they disagree, because that counter only ever knew about fixes arriving in real time. Import a
+Timeline export and the squares are correctly dated to the day you actually crossed them, years ago,
+but no day's counter ever hears about it. Reading it back off the squares themselves is right about
+imports, right about gaps you filled in by hand, and right about every day on record rather than
+only the days since this was written.
+
+The query is the reason the figures stop at thirty days. Grouping by local date is something no
+index can help with, so the index on when a square was first seen has to do the narrowing instead,
+and it is given a floor of thirty days back. A decade of squares read in full to show the last month
+would make opening the tab a visible wait.
 
 ## Differences from the Android build
 

@@ -82,6 +82,15 @@ struct ExplorationSummary: Sendable {
     var places: [VisitedPlaceRow] = []
     var newCellsPerYear: [YearCount] = []
     var recentDays: [DailyStatRow] = []
+    /// New squares per day, newest first, over the window the stats screen shows.
+    var discoveryByDay: [DayDiscovery] = []
+
+    /// How much new ground today has turned up so far. Zero on a day that has broken none.
+    var today: DayDiscovery {
+        let date = LocalDate.today()
+        return discoveryByDay.first { $0.date == date }
+            ?? DayDiscovery(date: date, newCells: 0, areaSquareMeters: 0)
+    }
     var rawFixCount = 0
 }
 
@@ -637,8 +646,18 @@ actor ExplorationRepository {
         summary.places = (try? database.allPlaces()) ?? []
         summary.newCellsPerYear = (try? database.newCellsPerYear()) ?? []
         summary.recentDays = (try? database.recentDays(limit: ExplorationRepository.recentDays)) ?? []
+        summary.discoveryByDay =
+            (try? database.newCellsByDay(from: ExplorationRepository.discoveryWindowStart())) ?? []
         summary.rawFixCount = (try? database.trackPointCount()) ?? 0
         return summary
+    }
+
+    /// New ground per day, keyed by local date, over the window the day lists cover.
+    func newGroundByDay() -> [String: DayDiscovery] {
+        let rows =
+            (try? database.newCellsByDay(from: ExplorationRepository.discoveryWindowStart())) ?? []
+        // One row per date by construction, the grouping having already been done in SQL.
+        return Dictionary(rows.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     func clearEverything() throws {
@@ -754,6 +773,9 @@ actor ExplorationRepository {
     private static let pageSize = 5_000
     private static let importChunk = 2_000
     private static let recentDays = 30
+
+    /// How many days of new-ground figures the stats screen keeps on hand.
+    private static let discoveryDays = 30
     private static let minJitterMeters = 10.0
 
     /// Only a guard against a corrupt file; a declared path is otherwise trusted.
@@ -761,6 +783,22 @@ actor ExplorationRepository {
 
     /// Longest hop allowed between two points of a route somebody else worked out for us.
     private static let routeStepLimitMeters = 200_000.0
+
+    /**
+     Midnight at the start of the oldest day the new-ground figures cover.
+
+     A floor on the query rather than a limit on its rows: the whole point of asking is that the
+     answer is grouped by local day, which no index can help with, so the index on `firstSeen` has
+     to do the narrowing instead. A million squares uncovered over a decade, read in full to show
+     the last month, would make opening the Stats tab a visible wait.
+     */
+    private static func discoveryWindowStart(_ now: Date = Date()) -> Int64 {
+        let start = Calendar.current.startOfDay(for: now)
+        let oldest = Calendar.current.date(
+            byAdding: .day, value: -(ExplorationRepository.discoveryDays - 1), to: start
+        ) ?? start
+        return Int64(oldest.timeIntervalSince1970 * 1000)
+    }
 
     /// Where the visit scan got to last time, as epoch milliseconds in the `meta` table.
     private static let visitWatermarkKey = "visit_scan_from"

@@ -106,6 +106,25 @@ struct YearCount: Identifiable, Sendable {
 }
 
 /**
+ How much new ground one day turned up.
+
+ Counted from when each square was *first* seen, not from the running total a day was credited with
+ as it happened. The two disagree, and firstSeen is the one that is right: a Timeline export or a
+ GPX dates its squares to the day they were actually crossed, years ago, while the day-by-day
+ counter only ever knew about fixes arriving live. Reading it back from the squares themselves is
+ also what lets a figure exist for every day on record rather than only the days since the feature
+ was written.
+ */
+struct DayDiscovery: Identifiable, Sendable {
+    /// Local date, ISO-8601 (`2026-09-01`).
+    let date: String
+    let newCells: Int
+    let areaSquareMeters: Double
+
+    var id: String { date }
+}
+
+/**
  The store, and every query the app asks of it.
 
  The schema is the Android build's, column for column, so a backup written by either app restores
@@ -329,6 +348,40 @@ final class RoamedDatabase: @unchecked Sendable {
             rows.append(YearCount(year: row.text(0), count: row.int(1)))
         }
         return rows
+    }
+
+    /**
+     New squares per local day, newest first, for everything uncovered since `from`.
+
+     Grouped by row as well as by day so the area can be totted up without reading a million
+     primary keys back into memory: every square in one row of the grid has exactly the same area,
+     so a count per row is all the arithmetic needs. A well-travelled day touches a few dozen rows.
+     */
+    func newCellsByDay(from start: Int64) throws -> [DayDiscovery] {
+        var counts: [String: (cells: Int, area: Double)] = [:]
+        var order: [String] = []
+        try db.query(
+            """
+            SELECT strftime('%Y-%m-%d', firstSeen / 1000, 'unixepoch', 'localtime') AS day,
+                   y, COUNT(*)
+            FROM explored_cell
+            WHERE firstSeen >= ?
+            GROUP BY day, y
+            ORDER BY day DESC
+            """,
+            [.integer(start)]
+        ) { row in
+            let day = row.text(0)
+            let cells = row.int(2)
+            if counts[day] == nil { order.append(day) }
+            let area = Double(cells) * TileMath.areaOfRow(row.int(1), RevealZoom.z)
+            counts[day, default: (0, 0)].cells += cells
+            counts[day, default: (0, 0)].area += area
+        }
+        return order.compactMap { day in
+            guard let total = counts[day] else { return nil }
+            return DayDiscovery(date: day, newCells: total.cells, areaSquareMeters: total.area)
+        }
     }
 
     func cellPage(limit: Int, offset: Int) throws -> [ExploredCellRow] {

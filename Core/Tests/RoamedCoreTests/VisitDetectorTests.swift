@@ -22,6 +22,45 @@ final class VisitDetectorTests: XCTestCase {
         }
     }
 
+    /**
+     Fixes creeping north a few metres at a time: a queue of traffic, or a very slow walk.
+
+     The thing that makes this hard is that it looks exactly like staying put for as long as you
+     only ask how far the fixes are from each other.
+     */
+    private func crawling(
+        from latitude: Double, _ longitude: Double,
+        at start: Int64, count: Int, seconds: Double, step: Double,
+        speed: Double? = nil
+    ) -> [TrackPointRecord] {
+        (0..<count).map { index in
+            TrackPointRecord(
+                timestamp: start + Int64(Double(index) * seconds * 1000.0),
+                latitude: latitude + Double(index) * step / 111_320.0,
+                longitude: longitude,
+                speed: speed
+            )
+        }
+    }
+
+    /// Fixes going round and round one spot - looking for a space, or pacing a shop floor.
+    private func circling(
+        around latitude: Double, _ longitude: Double,
+        at start: Int64, count: Int, seconds: Double, radius: Double, laps: Double,
+        speed: Double? = nil
+    ) -> [TrackPointRecord] {
+        (0..<count).map { index in
+            let angle = 2.0 * Double.pi * laps * Double(index) / Double(count)
+            return TrackPointRecord(
+                timestamp: start + Int64(Double(index) * seconds * 1000.0),
+                latitude: latitude + radius * cos(angle) / 111_320.0,
+                longitude: longitude
+                    + radius * sin(angle) / (111_320.0 * cos(latitude * Double.pi / 180.0)),
+                speed: speed
+            )
+        }
+    }
+
     /// Fixes marching north, which is what driving away looks like.
     private func leaving(
         from latitude: Double, _ longitude: Double,
@@ -189,6 +228,103 @@ final class VisitDetectorTests: XCTestCase {
 
         XCTAssertEqual(detector.scan(shuffled).stays.count, detector.scan(points).stays.count)
         XCTAssertEqual(detector.scan(shuffled).stays.first, detector.scan(points).stays.first)
+    }
+
+    // MARK: - Driven past, not stopped at
+
+    /**
+     Sitting in traffic is not arriving somewhere.
+
+     Twelve metres every twenty-five seconds is half a metre a second - slower than walking, and
+     well inside any radius you would use to find a stop. Dwell time alone cannot tell it from a
+     car park, and because the middle of a run moves with its own fixes, nothing stops it being
+     followed down the road for as long as the queue lasts. Left alone it would be filed under
+     whichever business the middle of it landed on.
+     */
+    func testCrawlingInTrafficIsNotAVisit() {
+        let points = crawling(from: 39.9626, -76.7277, at: base, count: 40, seconds: 25, step: 12)
+        let scan = detector.scan(points)
+        XCTAssertTrue(
+            scan.stays.isEmpty,
+            "seventeen minutes of queueing covered half a kilometre: that is a road, not a place"
+        )
+    }
+
+    /// The same crawl, but it is the route to somewhere you then actually stop.
+    func testAStopAtTheEndOfACrawlIsStillFound() throws {
+        var points = crawling(from: 39.9626, -76.7277, at: base, count: 20, seconds: 25, step: 12)
+        let arrived = 39.9626 + 19 * 12 / 111_320.0
+        points += sitting(at: arrived, -76.7277, from: base + 20 * 25_000, count: 15, seconds: 120)
+        points += leaving(from: arrived, -76.7277, at: base + 20 * 25_000 + 15 * 120_000,
+                          count: 4, seconds: 60)
+
+        let scan = detector.scan(points)
+        XCTAssertEqual(scan.stays.count, 1, "the stop at the end of the queue is where you went")
+        let stay = try XCTUnwrap(scan.stays.first)
+        XCTAssertLessThan(
+            Geo.distanceMeters(stay.latitude, stay.longitude, arrived, -76.7277),
+            VisitDetector.defaultMaxDriftMeters,
+            "and it is placed near the stop rather than back down the road"
+        )
+    }
+
+    /**
+     Pottering about indoors is a visit, however much ground it covers.
+
+     This is the case the straightness test exists to protect. Somebody walking the aisles of a
+     shop for twenty minutes covers far more ground than a queue of traffic does, and the only
+     thing telling them apart is that one of them ends up where it started.
+     */
+    func testPotteringAroundAShopIsAVisit() throws {
+        var points = circling(
+            around: 40.2732, -76.8867, at: base, count: 20, seconds: 60, radius: 45, laps: 3
+        )
+        points += leaving(from: 40.2732, -76.8867, at: base + 20 * 60_000, count: 4, seconds: 60)
+
+        let scan = detector.scan(points)
+        XCTAssertEqual(scan.stays.count, 1)
+        let stay = try XCTUnwrap(scan.stays.first)
+        XCTAssertEqual(stay.latitude, 40.2732, accuracy: 1e-3)
+    }
+
+    /**
+     A phone that says it is doing seven miles an hour is in a vehicle, not in a shop.
+
+     Geometry alone cannot separate circling a car park for a space from walking round a shop: both
+     cover ground and both end where they began. Where CoreLocation reported a speed it is worth
+     believing, and where it did not - which is most of the time indoors, and always in an imported
+     GPX - the question simply is not asked.
+     */
+    func testCirclingAtDrivingSpeedIsNotAVisit() {
+        let loops = { (speed: Double?) -> [TrackPointRecord] in
+            var points = self.circling(
+                around: 40.0, -76.0, at: self.base, count: 20, seconds: 25, radius: 40, laps: 2,
+                speed: speed
+            )
+            points += self.leaving(from: 40.0, -76.0, at: self.base + 20 * 25_000, count: 4, seconds: 60)
+            return points
+        }
+
+        XCTAssertTrue(
+            detector.scan(loops(4.0)).stays.isEmpty,
+            "still looking for a space is not having parked"
+        )
+        XCTAssertEqual(
+            detector.scan(loops(nil)).stays.count, 1,
+            "but with no speeds to go on, being there for eight minutes is being there"
+        )
+    }
+
+    /// A stay cannot be stretched down a road for ever, however gently the fixes lead it there.
+    func testAStayCannotWanderBeyondItsDriftLimit() {
+        let points = crawling(from: 39.0, -76.0, at: base, count: 60, seconds: 25, step: 8)
+        for stay in detector.scan(points).stays {
+            XCTAssertLessThanOrEqual(
+                Geo.distanceMeters(stay.latitude, stay.longitude, 39.0, -76.0),
+                60 * 8.0,
+                "no stay may claim ground the fixes never settled on"
+            )
+        }
     }
 
     func testTheDwellThresholdIsHonoured() {

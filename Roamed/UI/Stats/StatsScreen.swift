@@ -34,6 +34,10 @@ struct StatsScreen: View {
         List {
             Section { HeadlineCard(summary: viewModel.summary).listRowInsets(EdgeInsets()) }
 
+            Section("Today") {
+                TodayRows(summary: viewModel.summary)
+            }
+
             Section {
                 ForEach(statRows, id: \.0) { label, value in
                     LabeledContent(label) { Text(value).monospacedDigit() }
@@ -48,6 +52,10 @@ struct StatsScreen: View {
                     entries: regions.subdivisions,
                     localities: viewModel.localities
                 )
+            }
+
+            if !viewModel.summary.discoveryByDay.isEmpty {
+                DaySection(days: viewModel.summary.discoveryByDay)
             }
 
             if !viewModel.summary.newCellsPerYear.isEmpty {
@@ -120,6 +128,11 @@ struct StatsScreen: View {
         var text = "Area counts every grid square you have been seen inside, and a square is about "
             + "300 m across at the equator - so a short walk still uncovers a whole one. "
             + "\(viewModel.summary.rawFixCount) raw fixes are stored for the trail and GPX export."
+        text += "\n\nNew squares are counted from when each square was first uncovered, so a day "
+            + "only ever counts ground that was new that day - driving a familiar route all "
+            + "afternoon turns up none of it. Re-crossing somewhere you have already been adds "
+            + "nothing, which is the whole idea. An imported trip counts on the day it actually "
+            + "happened rather than the day you imported it."
         if viewModel.summary.flownSquareMeters > 0 {
             text += "\n\nThe blue ground is flown over rather than travelled - uncovered, but seen "
                 + "from ten kilometres up. It counts everywhere the rest does, the continent, "
@@ -149,6 +162,75 @@ struct StatsScreen: View {
                 + "there and not here, so the figures still nest."
         }
         return text
+    }
+}
+
+/**
+ How much of today was new.
+
+ The figure people actually want from a fog map on the way home: not the lifetime total, which
+ barely moves, but whether the detour was worth taking. Shown even when it is zero, because zero is
+ the answer on a day spent on familiar roads and leaving the row out would read as a bug.
+ */
+private struct TodayRows: View {
+    let summary: ExplorationSummary
+
+    var body: some View {
+        let today = summary.today
+        LabeledContent("New squares") {
+            Text("\(today.newCells)")
+                .monospacedDigit()
+                .foregroundStyle(today.newCells > 0 ? RoamedTheme.accent : .secondary)
+        }
+        if today.newCells > 0 {
+            LabeledContent("New ground") {
+                Text(ExplorationStats.formatArea(today.areaSquareMeters)).monospacedDigit()
+            }
+        }
+        if let distance = summary.recentDays.first(where: { $0.date == today.date })?.distanceMeters,
+            distance > 0
+        {
+            LabeledContent("Distance today") {
+                Text(ExplorationStats.formatDistance(distance)).monospacedDigit()
+            }
+        }
+    }
+}
+
+/// New ground day by day, most recent first, with the busiest day setting the scale.
+private struct DaySection: View {
+
+    let days: [DayDiscovery]
+
+    @State private var expanded = false
+
+    private static let collapsedRows = 10
+
+    var body: some View {
+        Section {
+            let busiest = max(1, days.map(\.newCells).max() ?? 1)
+            ForEach(expanded ? days : Array(days.prefix(DaySection.collapsedRows))) { day in
+                HStack(spacing: 12) {
+                    Text(DayFormat.shortDay(day.date))
+                        .frame(width: 64, alignment: .leading)
+                    ProgressView(value: Double(day.newCells) / Double(busiest))
+                        .tint(RoamedTheme.accent)
+                    Text("\(day.newCells)")
+                        .frame(width: 60, alignment: .trailing)
+                        .monospacedDigit()
+                }
+            }
+            if days.count > DaySection.collapsedRows {
+                Button(expanded ? "Show fewer" : "Show all \(days.count) days") {
+                    withAnimation { expanded.toggle() }
+                }
+                .font(.footnote)
+            }
+        } header: {
+            Text("New ground by day")
+        } footer: {
+            Text("The last 30 days. Days that broke no new ground are left out.")
+        }
     }
 }
 
