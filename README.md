@@ -153,12 +153,42 @@ Core/       A plain Swift package. Tile maths, the fog engine, the explored-cell
             unit-tested with `swift test` and needs no simulator.
 Roamed/     Everything iOS: SQLite storage, the CoreLocation tracker, and a SwiftUI
             interface over an MKMapView.
-tools/      The script that builds the region atlas from public boundary data. Run by
-            hand; its output is committed, and is the same file the Android build ships.
+tools/      The scripts that build the region atlases from public boundary data, and the
+            one that draws the app icon. Run by hand; their output is committed, and the
+            atlas is the same file the Android build ships.
 ```
 
 Keeping the geometry in a separate package is deliberate, and is the same split the Android build
 makes: the parts most likely to be subtly wrong are the parts that can be tested in a second.
+
+## The icon
+
+The icon is the app's own idea rather than a picture of a map: a dark field, a staircase of grid
+squares cut out of it, and an amber trail through them ending where you are now. The squares are
+there because Roamed does not uncover smooth shapes — it uncovers a grid, about 300 m to a square,
+and the stepped edge that leaves behind is the thing that makes the map look like Roamed's and
+nobody else's. Smoothing it away would have drawn a running app.
+
+It is generated rather than drawn, and committed like the atlases are:
+
+```
+python3 tools/make_app_icon.py --out Roamed/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+```
+
+Everything in it is a distance field from one spline, which is where the clean edges, the rounded
+corners and the glow all come from without a drawing library. The same run produces the same bytes,
+so regenerating it is a no-op in `git diff` unless something in the script actually changed.
+
+Two things about it are constraints rather than taste. The file is RGB with no alpha channel at all,
+because the App Store rejects an icon that has one. And both ends of the trail are kept well inside
+the tile: iOS masks icons to a rounded superellipse that eats about a fifth of each corner, and the
+dot marking where you are now is the one element that would be missed if it were clipped — the
+script's own check confirms no part of it falls outside that mask.
+
+iOS 18 derives the dark and tinted variants of an icon automatically. The tinted one is a greyscale
+rendering, so the teal squares and the amber trail flatten towards each other; if that bothers you,
+add a purpose-built greyscale image to the `AppIcon.appiconset` with a `"tinted"` appearance rather
+than letting it be derived.
 
 ## Flights
 
