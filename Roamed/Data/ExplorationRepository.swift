@@ -676,6 +676,16 @@ actor ExplorationRepository {
         return Dictionary(rows.map { ($0.date, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /**
+     The fog as a timeline that can be wound back and forth.
+
+     Built on demand and handed over outright rather than kept: it is a second copy of every square
+     you have uncovered, and nothing should be paying for that while the time machine is shut.
+     */
+    func fogHistory() -> FogHistory {
+        FogHistory(cells: (try? database.timedCells()) ?? [])
+    }
+
     func clearEverything() throws {
         try database.deleteEverything()
         index.clear()

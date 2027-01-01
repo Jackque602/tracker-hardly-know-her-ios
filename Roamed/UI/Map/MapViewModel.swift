@@ -53,9 +53,9 @@ final class MapViewModel: ObservableObject {
      Off the main thread because it walks every stored cell, and someone with years of tracking has
      hundreds of thousands of them - not slow, but not worth a dropped frame either.
      */
-    func exploredBounds() async -> GeoBounds? {
-        let index = self.index
-        return await Task.detached(priority: .userInitiated) { index.bounds() }.value
+    func exploredBounds(of index: ExploredIndex? = nil) async -> GeoBounds? {
+        let target = index ?? self.index
+        return await Task.detached(priority: .userInitiated) { target.bounds() }.value
     }
 
     private func watchTrail(_ show: Bool) {

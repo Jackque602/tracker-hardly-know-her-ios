@@ -384,6 +384,28 @@ final class RoamedDatabase: @unchecked Sendable {
         }
     }
 
+    /**
+     Every square with only what winding time back needs: where it is, when it appeared, and how.
+
+     Its own query rather than ``loadAllCells()`` because of what it costs to hold. A well-travelled
+     map is hundreds of thousands of squares and the full row carries three fields the timeline has
+     no use for, which at that scale is tens of megabytes of nothing.
+     */
+    func timedCells() throws -> [TimedCell] {
+        var rows: [TimedCell] = []
+        rows.reserveCapacity((try? cellCount()) ?? 0)
+        try db.query("SELECT x, y, firstSeen, source FROM explored_cell") { row in
+            rows.append(
+                TimedCell(
+                    key: CellKey.pack(row.int(0), row.int(1)),
+                    firstSeen: row.int64(2),
+                    flown: row.int(3) == CellSource.air.id
+                )
+            )
+        }
+        return rows
+    }
+
     func cellPage(limit: Int, offset: Int) throws -> [ExploredCellRow] {
         var rows: [ExploredCellRow] = []
         try db.query(

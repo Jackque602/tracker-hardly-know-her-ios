@@ -11,9 +11,37 @@ import RoamedCore
  */
 final class FogOverlay: NSObject, MKOverlay {
 
-    let index: ExploredIndex
-    /// The subset of ``index`` that was only ever flown over, tinted rather than left clear.
-    let airIndex: ExploredIndex
+    /**
+     What the renderer draws holes for.
+
+     Swapped rather than fixed, because the time machine hands over a second index holding the fog
+     as it stood at some earlier moment. One overlay over the whole world, showing whichever index
+     it is pointed at, is the cheapest way to wind time back: nothing is added to or taken off the
+     map view, so MapKit has nothing to reconcile.
+     */
+    private var _index: ExploredIndex
+    private var _airIndex: ExploredIndex
+    /// Held because `draw` runs off the main thread and the swap comes from it.
+    private let swap = NSLock()
+
+    /// The pair to draw, read once at the top of a pass so one frame cannot mix two fogs.
+    func indexes() -> (fog: ExploredIndex, air: ExploredIndex) {
+        swap.lock(); defer { swap.unlock() }
+        return (_index, _airIndex)
+    }
+
+    /// Whether the overlay is already pointed at this fog, so a no-op costs no redraw.
+    func isShowing(_ candidate: ExploredIndex) -> Bool {
+        swap.lock(); defer { swap.unlock() }
+        return _index === candidate
+    }
+
+    func show(_ fog: ExploredIndex, air: ExploredIndex) {
+        swap.lock()
+        _index = fog
+        _airIndex = air
+        swap.unlock()
+    }
 
     /// 0 is no fog at all, 1 is opaque.
     var opacity: Double = 0.85
@@ -22,8 +50,8 @@ final class FogOverlay: NSObject, MKOverlay {
     var boundingMapRect: MKMapRect { .world }
 
     init(index: ExploredIndex, airIndex: ExploredIndex) {
-        self.index = index
-        self.airIndex = airIndex
+        self._index = index
+        self._airIndex = airIndex
         super.init()
     }
 }
@@ -46,14 +74,17 @@ final class FogOverlayRenderer: MKOverlayRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard let fogOverlay else { return }
 
+        // Taken as a pair, once: the time machine can swap both of these from the main thread
+        // while this is running, and half of one fog drawn over half of another is not any fog.
+        let showing = fogOverlay.indexes()
         let ideal = FogOverlayRenderer.idealRenderZoom(zoomScale: zoomScale)
         let (cells, renderZoom) = resolveCells(
-            in: fogOverlay.index, mapRect: mapRect, idealZoom: ideal, coarsenIfBusy: true
+            in: showing.fog, mapRect: mapRect, idealZoom: ideal, coarsenIfBusy: true
         )
         // The flown cells are a subset of the uncovered ones, so drawing them at the zoom the fog
         // settled on keeps the two grids aligned - a tint can never spill outside its own hole.
         let (airCells, _) = resolveCells(
-            in: fogOverlay.airIndex, mapRect: mapRect, idealZoom: renderZoom, coarsenIfBusy: false
+            in: showing.air, mapRect: mapRect, idealZoom: renderZoom, coarsenIfBusy: false
         )
 
         let fogPath = path(for: cells, renderZoom: renderZoom, mapRect: mapRect, zoomScale: zoomScale)

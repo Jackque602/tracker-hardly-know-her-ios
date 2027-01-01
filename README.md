@@ -36,6 +36,9 @@ build](#differences-from-the-android-build).
   the great circle between them — so a long-haul leg draws the arc it really flew, over Greenland
   rather than straight across the map. It counts towards every figure exactly as driven ground
   does; the blue tint and a separate flown-over total are there so you can still tell them apart.
+- **Wind the whole map back.** A clock button on the map turns the fog into a timeline: scrub
+  across your whole history, step a day, a month or a year at a time, or set it playing forwards or
+  backwards at up to four times and watch the world open up as it actually did.
 - **Watch a day back.** The last seven days you recorded anything are kept as replays: a dot
   retracing the route with the clock running beside it, at a quarter speed up to four times. Save
   one to your photo library as a video, rendered on the phone.
@@ -291,6 +294,51 @@ One thing that will catch you out: all of this reads the raw fixes, and **Settin
 Keep raw fixes for** governs how long those live. Set it to "don't store" and there is nothing to
 replay — the Days tab says so rather than sitting empty. The uncovered map is kept forever either
 way.
+
+## Winding the whole map back
+
+The fog only ever grows, which makes it a poor record of *when*. Everything you uncovered in 2021
+looks exactly like everything you uncovered last Tuesday. The clock button on the map fixes that: it
+turns the whole fog into a timeline you can scrub, step and play, forwards or backwards, from the
+first square you ever uncovered to the most recent.
+
+The slider crosses your entire history, which on a few years of tracking is about a week to the
+pixel — fine for finding roughly when, useless for watching a fortnight fill in. So the arrows either
+side step by a unit you choose, a day, a month or a year, and ⏪ and ⏩ set it running at a quarter
+speed up to four times. The date and the running totals above the slider are for the moment on
+display, not for today.
+
+**How it is fast.** The map draws whatever is in an index of uncovered squares, so winding time back
+is a matter of putting the right squares in one. Rebuilding that index for each moment would mean a
+pass over every square you have ever uncovered — hundreds of thousands of them — for every frame of
+a drag. Instead the squares are sorted by when they first appeared, once, and the index holds a
+*prefix* of that list: moving through time moves the end of the prefix, and a step costs only the
+squares that actually appeared or disappeared. Measured on a simulated six years and 400,000
+squares:
+
+| Step | Squares moved, average | Worst |
+| --- | --- | --- |
+| A day | 182 | 314 |
+| A month | 5,479 | 8,343 |
+| A year | 66,666 | 96,359 |
+| Start to end in one jump | — | 400,000, once |
+
+A year at a time on a dense map is the one step that has real work to do, and a year-by-year run is
+over in a few seconds because there are only ever a handful of years to walk. Finding where in the
+list a moment falls is a binary search — nineteen comparisons on that map — so the slider itself
+costs nothing at all.
+
+**What it is not.** It is a snapshot, taken when you open the panel. Fixes arriving while you scrub
+do not appear; the map catches up the moment you close it. A map that was both winding backwards and
+keeping up with you would have to be two maps, and the snapshot is the honest way to say so. The
+second copy of your squares that makes the scrubbing smooth is built when the panel opens and thrown
+away when it shuts, because nothing should be paying for it while nobody is looking.
+
+Two smaller honesties. Squares from an import whose file carried no timestamps are shown at every
+moment and the panel says how many there are — nothing records when they were crossed, so there is
+no moment at which they can be said to appear. And a square that was flown over and later driven
+through is tinted by what it is *now*, at every moment, because the database records that a square
+was promoted from flown to travelled but not when.
 
 ## Counties and cities
 

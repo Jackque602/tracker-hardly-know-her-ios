@@ -12,6 +12,7 @@ struct MapScreen: View {
 
     @State private var command: MapCommand?
     @State private var followMe = true
+    @StateObject private var timeMachine: TimeMachineViewModel
 
     init(container: AppContainer) {
         _viewModel = StateObject(
@@ -20,7 +21,20 @@ struct MapScreen: View {
                 settingsStore: container.settings
             )
         )
+        _timeMachine = StateObject(
+            wrappedValue: TimeMachineViewModel(exploration: container.exploration)
+        )
     }
+
+    /**
+     Keeps the two fogs' version counters from ever colliding.
+
+     The renderer redraws when the version it is handed differs from the last one it drew, and the
+     live fog and a wound-back one count from different places entirely. Setting a high bit while
+     time travelling puts them in disjoint number spaces, so the moment of switching between them
+     can never look like "nothing changed".
+     */
+    static let historyVersionFlag: Int64 = 1 << 62
 
     private var settings: RoamedSettings { settingsStore.settings }
 
@@ -29,26 +43,37 @@ struct MapScreen: View {
             FogMapView(
                 index: viewModel.index,
                 airIndex: viewModel.airIndex,
+                history: timeMachine.history,
                 settings: settings,
-                trail: viewModel.trail,
+                // A wound-back map must not be overdrawn with where you were an hour ago.
+                trail: timeMachine.isOpen ? [] : viewModel.trail,
                 lastFix: viewModel.fogState.lastFix,
-                fogVersion: viewModel.fogState.version,
+                fogVersion: timeMachine.isOpen
+                    ? timeMachine.version | MapScreen.historyVersionFlag
+                    : viewModel.fogState.version,
                 followMe: $followMe,
                 command: $command
             )
             .ignoresSafeArea(edges: .top)
 
             VStack {
-                FogSummaryCard(
-                    cellCount: viewModel.fogState.cellCount,
-                    areaSquareMeters: viewModel.fogState.areaSquareMeters
-                )
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
+                if !timeMachine.isOpen {
+                    FogSummaryCard(
+                        cellCount: viewModel.fogState.cellCount,
+                        areaSquareMeters: viewModel.fogState.areaSquareMeters
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                }
 
                 Spacer()
 
-                notice
+                if timeMachine.isOpen {
+                    TimeMachineBar(viewModel: timeMachine) { timeMachine.close() }
+                        .padding(.bottom, 8)
+                } else {
+                    notice
+                }
             }
 
             VStack {
@@ -99,7 +124,10 @@ struct MapScreen: View {
             if viewModel.fogState.cellCount > 0 {
                 CircleButton(systemImage: "arrow.down.left.and.arrow.up.right", small: true) {
                     Task {
-                        if let bounds = await viewModel.exploredBounds() {
+                        // Wound back, "fit everywhere" means everywhere as of the date shown.
+                        if let bounds = await viewModel.exploredBounds(
+                            of: timeMachine.history?.index
+                        ) {
                             // An explicit fit should stick, so stop the next fix recentring.
                             followMe = false
                             command = .fit(bounds)
@@ -107,6 +135,24 @@ struct MapScreen: View {
                     }
                 }
                 .accessibilityLabel("Fit everywhere I have been")
+            }
+
+            if viewModel.fogState.cellCount > 0 {
+                CircleButton(
+                    systemImage: "clock.arrow.circlepath",
+                    small: true,
+                    tint: timeMachine.isOpen ? RoamedTheme.amber : RoamedTheme.accent
+                ) {
+                    if timeMachine.isOpen {
+                        timeMachine.close()
+                    } else {
+                        followMe = false
+                        Task { await timeMachine.open() }
+                    }
+                }
+                .accessibilityLabel(
+                    timeMachine.isOpen ? "Close the time machine" : "Wind the map back in time"
+                )
             }
 
             CircleButton(systemImage: "location", small: false) {
@@ -158,6 +204,8 @@ private struct FogMapView: UIViewRepresentable {
 
     let index: ExploredIndex
     let airIndex: ExploredIndex
+    /// Set while the time machine is open; the overlay then draws this instead of the live fog.
+    let history: FogHistory?
     let settings: RoamedSettings
     let trail: [[TrailPoint]]
     let lastFix: Fix?
@@ -192,6 +240,7 @@ private struct FogMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
+        context.coordinator.show(history: history)
         context.coordinator.redraw(ifChangedFrom: fogVersion)
         context.coordinator.apply(settings: settings, to: mapView)
         context.coordinator.apply(trail: trail, to: mapView)
@@ -256,6 +305,21 @@ private struct FogMapView: UIViewRepresentable {
         func redraw(ifChangedFrom version: Int64) {
             guard version != lastFogVersion else { return }
             lastFogVersion = version
+            fogRenderer?.setNeedsDisplay()
+        }
+
+        /**
+         Points the overlay at the wound-back fog, or back at the live one.
+
+         Swapping the index rather than replacing the overlay is what makes this instant: MapKit
+         keeps the same renderer, the same tile cache and the same position, and simply draws its
+         holes somewhere else. Only a change of identity does any work, so the common case - every
+         other pass through `updateUIView` - costs one pointer comparison.
+         */
+        func show(history: FogHistory?) {
+            let wanted = history?.index ?? index
+            guard let fogOverlay, !fogOverlay.isShowing(wanted) else { return }
+            fogOverlay.show(wanted, air: history?.airIndex ?? airIndex)
             fogRenderer?.setNeedsDisplay()
         }
 
